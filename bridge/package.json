@@ -1,0 +1,13 @@
+{
+  "name": "nedjem-bridge",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/server-filesystem": "^2.4.2",
+    "@modelcontextprotocol/server-memory": "^2.2.3",
+    "@modelcontextprotocol/server-sequential-thinking": "^2.2.1",
+    "playwright-core": "^1.65.2"
+  }
+}

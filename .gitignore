@@ -1,0 +1,22 @@
+# Models, binaries, and runtimes
+*.gguf
+*.exe
+*.zip
+*.pdf
+*.bak
+*.log
+*.env
+.env*
+runtime/
+bridge/node_modules/
+
+# Temporary, runtime state, and generated configs
+tmp/
+mcp/mcp_config.json
+mcp/memory.json
+
+# User workspaces, chats, and local repos
+workspace/chats/
+workspace/memory.json
+workspace/repos/
+!workspace/.gitkeep
