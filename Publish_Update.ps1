@@ -167,9 +167,9 @@ try {
   & $gitExe -C $RootDir tag -f "v$Version"
   if ($LASTEXITCODE -ne 0) { throw 'git tag failed.' }
 
-  & $gitExe -C $RootDir -c "http.extraHeader=$basicHeader" push origin main
+  & $gitExe -C $RootDir -c credential.helper= -c "http.extraHeader=$basicHeader" push origin main
   if ($LASTEXITCODE -ne 0) { throw 'git push origin main failed.' }
-  & $gitExe -C $RootDir -c "http.extraHeader=$basicHeader" push origin "v$Version" --force
+  & $gitExe -C $RootDir -c credential.helper= -c "http.extraHeader=$basicHeader" push origin "v$Version" --force
   if ($LASTEXITCODE -ne 0) { throw "git push tag v$Version failed." }
 
   $apiClient = New-Object System.Net.Http.HttpClient
