@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
-set "ROOT_DIR=%~dp0"
+for %%I in ("%~dp0..") do set "ROOT_DIR=%%~fI\"
 taskkill /IM koboldcpp-oldpc.exe /F >nul 2>&1
 ping -n 3 127.0.0.1 >nul
 for /d %%D in ("%ROOT_DIR%tmp\_MEI*") do rd /s /q "%%D" >nul 2>&1

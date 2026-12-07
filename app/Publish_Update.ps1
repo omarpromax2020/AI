@@ -16,7 +16,8 @@ if ($Version -notmatch '^\d+\.\d+\.\d+([-.][a-zA-Z0-9]+)?$') {
   throw "Invalid semantic version: '$Version' (expected X.Y.Z)"
 }
 
-$RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RootDir = Split-Path -Parent $AppDir
 $TmpDir = Join-Path $RootDir 'tmp'
 if (-not (Test-Path -LiteralPath $TmpDir)) { New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null }
 
@@ -31,26 +32,24 @@ $repo = [string]$meta.repo
 Set-Content -LiteralPath $versionPath -Value ($meta | ConvertTo-Json -Depth 4) -Encoding UTF8
 
 $desktopRelFiles = @(
-  '.gitignore', 'LICENSE', 'README.md', 'version.json', 'system_prompt.txt',
-  'Launch_Nedjem.vbs', 'Start_Nedjem_Silent.ps1',
-  'Start_Nedjem.bat', 'Stop_Nedjem.bat', 'nedjem.cmd',
-  'Start_Nedjem_Terminal.bat', 'Start_Local_AI.bat', 'Stop_Local_AI.bat', 'qwen.cmd',
-  'Install_Nedjem.bat', 'Install_Nedjem_Terminal.bat', 'Install_Nedjem.ps1',
-  'Update_Nedjem.bat', 'Update_Nedjem.ps1', 'Publish_Update.ps1',
-  'Auto_Swap_Trained_Model.ps1', 'Watch_Trained_Model.bat',
-  'Colab_Train_PeakIQ_Qwen3.5_0.8B.ipynb',
+  '.gitignore', 'LICENSE', 'README.md', 'version.json',
+  'Nedjem.bat', 'Nedjem_Terminal.bat',
+  'app\Launch_Nedjem.vbs', 'app\Start_Nedjem_Silent.ps1', 'app\Start_Nedjem.bat', 'app\Stop_Nedjem.bat',
+  'app\nedjem.cmd', 'app\system_prompt.txt',
+  'app\Install_Nedjem.ps1', 'app\Update_Nedjem.ps1', 'app\Publish_Update.ps1',
+  'app\Auto_Swap_Trained_Model.ps1', 'app\Watch_Trained_Model.bat',
+  'training\Colab_Train_PeakIQ_Qwen3.5_0.8B.ipynb',
   'bridge\server.mjs', 'bridge\index.html', 'bridge\qwen-cli.mjs', 'bridge\package.json', 'bridge\package-lock.json'
 )
 
 $terminalRelFiles = @(
-  '.gitignore', 'LICENSE', 'README.md', 'version.json', 'system_prompt.txt',
-  'Start_Nedjem_Silent.ps1',
-  'Start_Nedjem.bat', 'Stop_Nedjem.bat', 'nedjem.cmd',
-  'Start_Nedjem_Terminal.bat', 'Start_Local_AI.bat', 'Stop_Local_AI.bat', 'qwen.cmd',
-  'Install_Nedjem_Terminal.bat', 'Install_Nedjem.ps1',
-  'Update_Nedjem.bat', 'Update_Nedjem.ps1',
-  'Auto_Swap_Trained_Model.ps1', 'Watch_Trained_Model.bat',
-  'Colab_Train_PeakIQ_Qwen3.5_0.8B.ipynb',
+  '.gitignore', 'LICENSE', 'README.md', 'version.json',
+  'Nedjem_Terminal.bat',
+  'app\Start_Nedjem_Silent.ps1', 'app\Start_Nedjem.bat', 'app\Stop_Nedjem.bat',
+  'app\nedjem.cmd', 'app\system_prompt.txt',
+  'app\Install_Nedjem.ps1', 'app\Update_Nedjem.ps1',
+  'app\Auto_Swap_Trained_Model.ps1', 'app\Watch_Trained_Model.bat',
+  'training\Colab_Train_PeakIQ_Qwen3.5_0.8B.ipynb',
   'bridge\server.mjs', 'bridge\qwen-cli.mjs', 'bridge\package.json', 'bridge\package-lock.json'
 )
 

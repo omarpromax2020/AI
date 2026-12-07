@@ -1,14 +1,22 @@
 param(
   [switch]$TerminalOnly,
   [string]$InstallDir,
-  [switch]$NonInteractive
+  [string]$SettingsDir,
+  [switch]$NonInteractive,
+  [switch]$SkipLaunch
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Net.Http
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-$SourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$SourceAppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$SourceDir = Split-Path -Parent $SourceAppDir
+
+function Write-Utf8NoBom([string]$Path, [string]$Text) {
+  $enc = New-Object System.Text.UTF8Encoding $false
+  [System.IO.File]::WriteAllText($Path, $Text, $enc)
+}
 
 function Select-TargetInstallDir {
   if ($InstallDir) {
@@ -23,15 +31,21 @@ function Select-TargetInstallDir {
 
   $drives = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Sort-Object DeviceID)
   Write-Host ''
-  Write-Host '=== Nedjem Installer - Partition & Workspace Setup ===' -ForegroundColor Cyan
+  Write-Host '=== Nedjem Auto-Setup - Partition & Workspace ===' -ForegroundColor Cyan
   foreach ($d in $drives) {
     $freeGB = [math]::Round($d.FreeSpace / 1GB, 2)
     $letter = $d.DeviceID.TrimEnd(':').ToUpper()
-    $tag = if ($letter -ne 'C') { '[Recommended]' } else { '[System Drive]' }
+    $tag = if ($letter -ne 'C') { '[Recommended for App & Model]' } else { '[Recommended for Fast Tiny Settings]' }
     Write-Host ("  {0}:\  ({1} GB free) {2}" -f $letter, $freeGB, $tag)
   }
 
-  if ($hasLocalGguf -and $sourceDrive -ne 'C') {
+  if ($sourceDrive -ne 'C') {
+    Write-Host ''
+    $reuse = Read-Host "Install heavy app/model inside current folder '$SourceDir'? (Y/n)"
+    if ([string]::IsNullOrWhiteSpace($reuse) -or $reuse -match '^[yY]') {
+      return $SourceDir
+    }
+  } elseif ($hasLocalGguf) {
     Write-Host ''
     $reuse = Read-Host "Existing Nedjem installation found at '$SourceDir'. Keep this location? (Y/n)"
     if ([string]::IsNullOrWhiteSpace($reuse) -or $reuse -match '^[yY]') {
@@ -44,7 +58,7 @@ function Select-TargetInstallDir {
   $validLetters = @($drives | ForEach-Object { $_.DeviceID.TrimEnd(':').ToUpper() })
 
   Write-Host ''
-  $chosenDrive = (Read-Host "Which partition do you want to install Nedjem on? [Default: $defaultDrive]").Trim().TrimEnd(':').TrimEnd('\').ToUpper()
+  $chosenDrive = (Read-Host "Which partition do you want for Nedjem App & Model (~1.5 GB)? [Default: $defaultDrive]").Trim().TrimEnd(':').TrimEnd('\').ToUpper()
   if ([string]::IsNullOrWhiteSpace($chosenDrive)) { $chosenDrive = $defaultDrive }
   if ($validLetters -notcontains $chosenDrive) {
     throw "Invalid or unavailable drive letter '$chosenDrive'."
@@ -58,50 +72,95 @@ function Select-TargetInstallDir {
   return [System.IO.Path]::GetFullPath("${chosenDrive}:\$chosenFolder")
 }
 
+function Select-TargetSettingsDir([string]$TargetRootDir) {
+  if ($SettingsDir) {
+    return [System.IO.Path]::GetFullPath($SettingsDir.Trim())
+  }
+  $defaultFastC = Join-Path $env:LOCALAPPDATA 'Nedjem'
+  if ($NonInteractive) {
+    return $defaultFastC
+  }
+  $drives = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Sort-Object DeviceID)
+  $validLetters = @($drives | ForEach-Object { $_.DeviceID.TrimEnd(':').ToUpper() })
+
+  Write-Host ''
+  $sDrive = (Read-Host 'Which partition for tiny fast settings (< 20 KB) so startup is instant? [Default: C]').Trim().TrimEnd(':').TrimEnd('\').ToUpper()
+  if ([string]::IsNullOrWhiteSpace($sDrive)) { $sDrive = 'C' }
+  if ($validLetters -notcontains $sDrive) {
+    return $defaultFastC
+  }
+  if ($sDrive -eq 'C') {
+    return $defaultFastC
+  }
+  $targetDrive = ([System.IO.Path]::GetPathRoot($TargetRootDir)).TrimEnd('\').TrimEnd(':').ToUpper()
+  if ($sDrive -eq $targetDrive) {
+    return (Join-Path $TargetRootDir 'config')
+  }
+  return [System.IO.Path]::GetFullPath("${sDrive}:\NedjemConfig")
+}
+
 function Copy-NedjemFilesToTarget([string]$Src, [string]$Dst) {
   if ([System.IO.Path]::GetFullPath($Src).TrimEnd('\') -ieq [System.IO.Path]::GetFullPath($Dst).TrimEnd('\')) {
     return
   }
   Write-Host "[Nedjem] Copying Nedjem files to $Dst ..."
-  $dstBridge = Join-Path $Dst 'bridge'
-  if (-not (Test-Path -LiteralPath $Dst)) { New-Item -ItemType Directory -Path $Dst -Force | Out-Null }
-  if (-not (Test-Path -LiteralPath $dstBridge)) { New-Item -ItemType Directory -Path $dstBridge -Force | Out-Null }
+  foreach ($sub in @('', 'app', 'bridge', 'training')) {
+    $targetSub = if ($sub) { Join-Path $Dst $sub } else { $Dst }
+    if (-not (Test-Path -LiteralPath $targetSub)) { New-Item -ItemType Directory -Path $targetSub -Force | Out-Null }
+  }
 
-  $rootPatterns = @('*.bat', '*.cmd', '*.ps1', '*.vbs', '*.txt', '*.md', '*.json', '*.ipynb', '.gitignore', 'LICENSE')
-  foreach ($pat in $rootPatterns) {
-    Get-ChildItem -LiteralPath $Src -Filter $pat -File -ErrorAction SilentlyContinue | ForEach-Object {
-      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $Dst $_.Name) -Force
+  foreach ($f in @('Nedjem.bat', 'Nedjem_Terminal.bat', 'README.md', 'LICENSE', 'version.json', '.gitignore')) {
+    $p = Join-Path $Src $f
+    if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $Dst $f) -Force }
+  }
+  foreach ($sub in @('app', 'training')) {
+    $srcSub = Join-Path $Src $sub
+    if (Test-Path -LiteralPath $srcSub) {
+      Get-ChildItem -LiteralPath $srcSub -File | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path (Join-Path $Dst $sub) $_.Name) -Force
+      }
     }
   }
   $srcBridge = Join-Path $Src 'bridge'
   if (Test-Path -LiteralPath $srcBridge) {
-    Get-ChildItem -LiteralPath $srcBridge -File -ErrorAction SilentlyContinue | Where-Object {
-      $_.Name -match '\.(mjs|html|json)$'
-    } | ForEach-Object {
-      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dstBridge $_.Name) -Force
+    Get-ChildItem -LiteralPath $srcBridge -File | Where-Object { $_.Name -match '\.(mjs|html|json)$' } | ForEach-Object {
+      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path (Join-Path $Dst 'bridge') $_.Name) -Force
     }
   }
 }
 
 $RootDir = Select-TargetInstallDir
+$ChosenSettingsDir = Select-TargetSettingsDir -TargetRootDir $RootDir
+$movedToNewDir = ([System.IO.Path]::GetFullPath($RootDir).TrimEnd('\') -ine [System.IO.Path]::GetFullPath($SourceDir).TrimEnd('\'))
 Copy-NedjemFilesToTarget -Src $SourceDir -Dst $RootDir
 
+$AppDir = Join-Path $RootDir 'app'
 $TmpDir = Join-Path $RootDir 'tmp'
 $WorkspaceDir = Join-Path $RootDir 'workspace'
 $ReposDir = Join-Path $WorkspaceDir 'repos'
 $ChatsDir = Join-Path $WorkspaceDir 'chats'
 $RuntimeDir = Join-Path $RootDir 'runtime'
 $NodeDir = Join-Path $RuntimeDir 'node'
-$McpDir = Join-Path $RootDir 'mcp'
 $BridgeDir = Join-Path $RootDir 'bridge'
 
-foreach ($d in @($TmpDir, $WorkspaceDir, $ReposDir, $ChatsDir, $RuntimeDir, $McpDir)) {
+foreach ($d in @($AppDir, $TmpDir, $WorkspaceDir, $ReposDir, $ChatsDir, $RuntimeDir, $ChosenSettingsDir)) {
   if (-not (Test-Path -LiteralPath $d)) {
     New-Item -ItemType Directory -Path $d -Force | Out-Null
   }
 }
 
+$settingsObj = [ordered]@{
+  installDir = $RootDir
+  settingsDir = $ChosenSettingsDir
+  activeWorkspace = $WorkspaceDir
+  autoUpdate = $true
+  autoReclaimRam = $true
+}
+Write-Utf8NoBom (Join-Path $ChosenSettingsDir 'settings.json') ($settingsObj | ConvertTo-Json -Depth 4)
+Write-Utf8NoBom (Join-Path $RootDir 'settings_pointer.json') (@{ settingsDir = $ChosenSettingsDir } | ConvertTo-Json -Depth 4)
+
 Write-Host "[Nedjem] Workspace folder ready: $WorkspaceDir"
+Write-Host "[Nedjem] Fast settings folder (<20 KB): $ChosenSettingsDir"
 
 $env:TEMP = $TmpDir
 $env:TMP = $TmpDir
@@ -126,13 +185,30 @@ function Invoke-StreamDownload([string]$Url, [string]$DestPath, [long]$MinBytes)
     if (-not $resp.IsSuccessStatusCode) {
       throw "HTTP $([int]$resp.StatusCode) downloading $Url"
     }
+    $totalBytes = $resp.Content.Headers.ContentLength
     $inStream = $resp.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
     $outStream = [System.IO.File]::Open($tmpPart, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
     try {
       $buffer = New-Object byte[] 1048576
+      $written = 0L
+      $nextReport = 25MB
       while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
         $outStream.Write($buffer, 0, $read)
+        $written += $read
+        if ($written -ge $nextReport) {
+          $outStream.Flush()
+          $mbDone = [math]::Round($written / 1MB, 1)
+          if ($totalBytes -and $totalBytes -gt 0) {
+            $mbTotal = [math]::Round($totalBytes / 1MB, 1)
+            $pct = [math]::Round(($written / $totalBytes) * 100, 0)
+            Write-Host "[Nedjem] Progress: $mbDone / $mbTotal MB ($pct%)"
+          } else {
+            Write-Host "[Nedjem] Progress: $mbDone MB"
+          }
+          $nextReport += 25MB
+        }
       }
+      $outStream.Flush()
     } finally {
       $outStream.Dispose()
       $inStream.Dispose()
@@ -212,7 +288,7 @@ if (-not (Test-Path -LiteralPath $nmDir)) {
   $oldPath = $env:PATH
   $env:PATH = "$NodeDir;$oldPath"
   try {
-    & cmd.exe /c "`"$npmCmd`" install --prefix `"$BridgeDir`" --no-audit --no-fund"
+    & $npmCmd install --prefix $BridgeDir --no-audit --no-fund
     if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE" }
   } finally {
     $env:PATH = $oldPath
@@ -224,7 +300,7 @@ if (-not (Test-Path -LiteralPath $nmDir)) {
 $profDir = Split-Path -Parent $PROFILE
 if (-not (Test-Path -LiteralPath $profDir)) { New-Item -ItemType Directory -Path $profDir -Force | Out-Null }
 if (-not (Test-Path -LiteralPath $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-$nedjemCmd = Join-Path $RootDir 'nedjem.cmd'
+$nedjemCmd = Join-Path $AppDir 'nedjem.cmd'
 $aliasLine = "function nedjem { & `"$nedjemCmd`" @args }"
 $profText = Get-Content -LiteralPath $PROFILE -Raw -ErrorAction SilentlyContinue
 if ($profText -match 'function\s+nedjem\b[^\r\n]*') {
@@ -234,23 +310,31 @@ if ($profText -match 'function\s+nedjem\b[^\r\n]*') {
   Add-Content -LiteralPath $PROFILE -Value "`n$aliasLine"
 }
 
-if ($TerminalOnly) {
-  Write-Host "[Nedjem] Installation complete at $RootDir (Terminal Edition). Launching terminal CLI..."
-  & cmd.exe /c "`"$(Join-Path $RootDir 'Start_Nedjem_Terminal.bat')`""
-  exit $LASTEXITCODE
+if (-not $TerminalOnly) {
+  $desktop = [Environment]::GetFolderPath('Desktop')
+  $lnkPath = Join-Path $desktop 'Nedjem.lnk'
+  $vbsPath = Join-Path $AppDir 'Launch_Nedjem.vbs'
+  $ws = New-Object -ComObject WScript.Shell
+  $sc = $ws.CreateShortcut($lnkPath)
+  $sc.TargetPath = "$env:SystemRoot\System32\wscript.exe"
+  $sc.Arguments = "`"$vbsPath`""
+  $sc.WorkingDirectory = $RootDir
+  $sc.Description = 'Nedjem Offline AI'
+  $sc.IconLocation = "$env:SystemRoot\System32\shell32.dll,23"
+  $sc.Save()
 }
 
-$desktop = [Environment]::GetFolderPath('Desktop')
-$lnkPath = Join-Path $desktop 'Nedjem.lnk'
-$vbsPath = Join-Path $RootDir 'Launch_Nedjem.vbs'
-$ws = New-Object -ComObject WScript.Shell
-$sc = $ws.CreateShortcut($lnkPath)
-$sc.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-$sc.Arguments = "`"$vbsPath`""
-$sc.WorkingDirectory = $RootDir
-$sc.Description = 'Nedjem Offline AI'
-$sc.IconLocation = "$env:SystemRoot\System32\shell32.dll,23"
-$sc.Save()
-
-Write-Host "[Nedjem] Installation complete at $RootDir. Starting silently..."
-& wscript.exe $vbsPath
+Write-Host "[Nedjem] Setup complete at $RootDir."
+if ($movedToNewDir -and -not $NonInteractive) {
+  if ($TerminalOnly) {
+    & cmd.exe /c "`"$(Join-Path $RootDir 'Nedjem_Terminal.bat')`""
+  } else {
+    & wscript.exe (Join-Path $AppDir 'Launch_Nedjem.vbs')
+  }
+} elseif (-not $SkipLaunch) {
+  if ($TerminalOnly) {
+    & cmd.exe /c "`"$(Join-Path $RootDir 'Nedjem_Terminal.bat')`""
+  } else {
+    & wscript.exe (Join-Path $AppDir 'Launch_Nedjem.vbs')
+  }
+}

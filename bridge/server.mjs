@@ -15,13 +15,34 @@ const PORT = 5050;
 const KOBOLD_BASE = 'http://127.0.0.1:5001';
 const DEFAULT_WORKSPACE = path.join(ROOT_DIR, 'workspace');
 const CHATS_DIR = path.join(DEFAULT_WORKSPACE, 'chats');
-const SYSTEM_PROMPT_PATH = path.join(ROOT_DIR, 'system_prompt.txt');
-const MCP_CONFIG_PATH = path.join(ROOT_DIR, 'mcp', 'mcp_config.json');
+const APP_SYSTEM_PROMPT_PATH = path.join(ROOT_DIR, 'app', 'system_prompt.txt');
+const LEGACY_SYSTEM_PROMPT_PATH = path.join(ROOT_DIR, 'system_prompt.txt');
+const POINTER_FILE_PATH = path.join(ROOT_DIR, 'settings_pointer.json');
+
+function resolveSettingsDir() {
+  try {
+    if (fs.existsSync(POINTER_FILE_PATH)) {
+      const ptr = JSON.parse(fs.readFileSync(POINTER_FILE_PATH, 'utf8').replace(/^\uFEFF/, ''));
+      if (ptr?.settingsDir && typeof ptr.settingsDir === 'string') {
+        return path.win32.resolve(ptr.settingsDir);
+      }
+    }
+  } catch {}
+  const localAppData = process.env.LOCALAPPDATA;
+  if (localAppData && fs.existsSync(path.join(localAppData, 'Nedjem', 'settings.json'))) {
+    return path.join(localAppData, 'Nedjem');
+  }
+  return path.join(ROOT_DIR, 'mcp');
+}
+
+const SETTINGS_DIR = resolveSettingsDir();
+const SETTINGS_FILE_PATH = path.join(SETTINGS_DIR, 'settings.json');
+const MCP_CONFIG_PATH = path.join(SETTINGS_DIR, 'mcp_config.json');
 const PID_FILE_PATH = path.join(ROOT_DIR, 'tmp', 'bridge.pid');
 const VERSION_FILE_PATH = path.join(ROOT_DIR, 'version.json');
 const NODE_EXE_PATH = path.join(ROOT_DIR, 'runtime', 'node', 'node.exe');
-const UPDATE_BAT_PATH = path.join(ROOT_DIR, 'Update_Nedjem.bat');
-const STOP_BAT_PATH = path.join(ROOT_DIR, 'Stop_Nedjem.bat');
+const UPDATE_PS1_PATH = path.join(ROOT_DIR, 'app', 'Update_Nedjem.ps1');
+const STOP_BAT_PATH = path.join(ROOT_DIR, 'app', 'Stop_Nedjem.bat');
 const INDEX_HTML_PATH = path.join(__dirname, 'index.html');
 const MODEL_ID = 'qwen3.5-0.8b-local';
 const MAX_TOOL_HOPS = 4;
@@ -93,11 +114,28 @@ function ensureDirectories() {
   fs.mkdirSync(path.join(DEFAULT_WORKSPACE, 'repos'), { recursive: true });
 }
 
+function readSettingsJson() {
+  try {
+    if (!fs.existsSync(SETTINGS_FILE_PATH)) return {};
+    return JSON.parse(fs.readFileSync(SETTINGS_FILE_PATH, 'utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    return {};
+  }
+}
+
+function saveSettingsJson(patch) {
+  try {
+    fs.mkdirSync(SETTINGS_DIR, { recursive: true });
+    const next = { ...readSettingsJson(), ...patch };
+    fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(next, null, 2), 'utf8');
+  } catch {}
+}
+
 function readVersionMeta() {
-  const fallback = { name: 'Nedjem', version: '1.0.0', repo: 'omarpromax2020/AI' };
+  const fallback = { name: 'Nedjem', version: '1.0.1', repo: 'omarpromax2020/AI' };
   try {
     if (!fs.existsSync(VERSION_FILE_PATH)) return fallback;
-    const raw = JSON.parse(fs.readFileSync(VERSION_FILE_PATH, 'utf8'));
+    const raw = JSON.parse(fs.readFileSync(VERSION_FILE_PATH, 'utf8').replace(/^\uFEFF/, ''));
     return {
       name: String(raw?.name || fallback.name),
       version: String(raw?.version || fallback.version).replace(/^v/i, ''),
@@ -123,7 +161,10 @@ function compareSemver(a, b) {
 
 function readSystemPrompt() {
   try {
-    return fs.readFileSync(SYSTEM_PROMPT_PATH, 'utf8').trim();
+    if (fs.existsSync(APP_SYSTEM_PROMPT_PATH)) {
+      return fs.readFileSync(APP_SYSTEM_PROMPT_PATH, 'utf8').trim();
+    }
+    return fs.readFileSync(LEGACY_SYSTEM_PROMPT_PATH, 'utf8').trim();
   } catch {
     return 'You are Nedjem (Qwen3.5-0.8B offline). Reply concisely and say "Cannot verify" if unsure.';
   }
@@ -360,6 +401,12 @@ function ensureMcpConfig(workspaceDir = activeWorkspace) {
 }
 
 async function initMcpServers() {
+  const savedCfg = readSettingsJson();
+  if (savedCfg?.activeWorkspace) {
+    try {
+      activeWorkspace = validateWorkspacePath(savedCfg.activeWorkspace);
+    } catch {}
+  }
   mcpConfigData = ensureMcpConfig(activeWorkspace);
   const servers = mcpConfigData.mcpServers || {};
   for (const [serverName, spec] of Object.entries(servers)) {
@@ -389,6 +436,7 @@ async function restartFilesystemMcp(newWorkspace) {
     throw new Error(mcpServerStatus.filesystem?.error || 'Failed to restart filesystem MCP');
   }
   activeWorkspace = newWorkspace;
+  saveSettingsJson({ activeWorkspace });
 }
 
 function scanWorkspaceFiles(rootDir, maxDepth = 2, limit = 40) {
@@ -1098,16 +1146,17 @@ async function checkGitHubUpdates() {
 }
 
 function launchSelfUpdaterDetached() {
-  const escapedBat = UPDATE_BAT_PATH.replace(/'/g, "''");
+  const escapedPs1 = UPDATE_PS1_PATH.replace(/'/g, "''");
   const psScript = `
 $taskName = 'Nedjem_SelfUpdate'
-& cmd.exe /c "schtasks /Create /TN $taskName /TR \`"${escapedBat}\`" /SC ONCE /ST 00:00 /F" | Out-Null
+$tr = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \`"${escapedPs1}\`" -Silent"
+& cmd.exe /c "schtasks /Create /TN $taskName /TR \`"$tr\`" /SC ONCE /ST 00:00 /F" | Out-Null
 if ($LASTEXITCODE -eq 0) {
   & cmd.exe /c "schtasks /Run /TN $taskName" | Out-Null
   Start-Sleep -Seconds 3
   & cmd.exe /c "schtasks /Delete /TN $taskName /F" | Out-Null
 } else {
-  Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'start', '""', '${escapedBat}' -WindowStyle Hidden
+  Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', '${escapedPs1}', '-Silent' -WindowStyle Hidden
 }
 `;
   const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], {
@@ -1161,6 +1210,7 @@ const server = http.createServer(async (req, res) => {
         version: meta.version,
         repo: meta.repo,
         installDrive: INSTALL_DRIVE.toUpperCase(),
+        settingsDir: SETTINGS_DIR,
         koboldUp: kobold.up,
         koboldModel: kobold.modelName,
         model: MODEL_ID,
@@ -1185,8 +1235,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && pathname === '/api/update/apply') {
-      if (!fs.existsSync(UPDATE_BAT_PATH)) {
-        return sendJson(res, 404, { ok: false, error: 'Update_Nedjem.bat not found.' });
+      if (!fs.existsSync(UPDATE_PS1_PATH)) {
+        return sendJson(res, 404, { ok: false, error: 'Update_Nedjem.ps1 not found.' });
       }
       launchSelfUpdaterDetached();
       return sendJson(res, 200, {

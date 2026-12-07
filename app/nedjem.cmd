@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "ROOT_DIR=%~dp0"
+for %%I in ("%~dp0..") do set "ROOT_DIR=%%~fI\"
 set "http_proxy="
 set "https_proxy="
 set "HTTP_PROXY="

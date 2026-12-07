@@ -10,10 +10,12 @@
 runtime/
 bridge/node_modules/
 
-# Temporary, runtime state, and generated configs
+# Temporary, runtime state, and machine-local settings
 tmp/
 mcp/mcp_config.json
 mcp/memory.json
+config/
+settings_pointer.json
 
 # User workspaces, chats, and local repos
 workspace/chats/

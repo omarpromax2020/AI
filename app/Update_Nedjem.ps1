@@ -1,10 +1,17 @@
+param(
+  [switch]$Silent,
+  [switch]$NoRelaunch
+)
+
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Net.Http
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-$RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RootDir = Split-Path -Parent $AppDir
 $TmpDir = Join-Path $RootDir 'tmp'
 $BridgeDir = Join-Path $RootDir 'bridge'
+$TrainingDir = Join-Path $RootDir 'training'
 $VersionPath = Join-Path $RootDir 'version.json'
 
 if (-not (Test-Path -LiteralPath $TmpDir)) { New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null }
@@ -13,8 +20,8 @@ $env:TMP = $TmpDir
 $env:npm_config_cache = Join-Path $TmpDir 'npm-cache'
 
 function Compare-Semver([string]$A, [string]$B) {
-  $pa = ($A -replace '^[vV]', '').Split('.') | ForEach-Object { [int]$_ }
-  $pb = ($B -replace '^[vV]', '').Split('.') | ForEach-Object { [int]$_ }
+  $pa = ($A -replace '^[vV]', '').Split('.') | ForEach-Object { [int]($_ -replace '\D.*$', '') }
+  $pb = ($B -replace '^[vV]', '').Split('.') | ForEach-Object { [int]($_ -replace '\D.*$', '') }
   $len = [Math]::Max($pa.Count, $pb.Count)
   for ($i = 0; $i -lt $len; $i++) {
     $va = if ($i -lt $pa.Count) { $pa[$i] } else { 0 }
@@ -51,7 +58,7 @@ $stagingDir = Join-Path $TmpDir 'update-staging'
 try {
   $resp = $client.GetAsync("https://api.github.com/repos/$repo/releases/latest").GetAwaiter().GetResult()
   if ([int]$resp.StatusCode -eq 404) {
-    Write-Host '[Nedjem] No GitHub releases published yet.'
+    if (-not $Silent) { Write-Host '[Nedjem] No GitHub releases published yet.' }
     exit 0
   }
   if (-not $resp.IsSuccessStatusCode) {
@@ -60,7 +67,7 @@ try {
   $rel = ($resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()) | ConvertFrom-Json
   $latestVer = ([string]$rel.tag_name) -replace '^[vV]', ''
   if ((Compare-Semver $latestVer $currentVer) -le 0) {
-    Write-Host "[Nedjem] Already up to date (v$currentVer)."
+    if (-not $Silent) { Write-Host "[Nedjem] Already up to date (v$currentVer)." }
     exit 0
   }
 
@@ -69,7 +76,7 @@ try {
     throw "Release v$latestVer has no lightweight Nedjem-vX.Y.Z.zip asset."
   }
 
-  Write-Host "[Nedjem] Downloading Nedjem v$latestVer..."
+  if (-not $Silent) { Write-Host "[Nedjem] Downloading Nedjem v$latestVer..." }
   if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
   $dlResp = $client.GetAsync($asset.browser_download_url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
   if (-not $dlResp.IsSuccessStatusCode) { throw "Failed downloading update zip: HTTP $([int]$dlResp.StatusCode)" }
@@ -88,7 +95,7 @@ try {
 }
 
 $oldPkgHash = Get-FileSha256 (Join-Path $BridgeDir 'package.json')
-$stopBat = Join-Path $RootDir 'Stop_Nedjem.bat'
+$stopBat = Join-Path $AppDir 'Stop_Nedjem.bat'
 if (Test-Path -LiteralPath $stopBat) {
   & cmd.exe /c "`"$stopBat`""
   Start-Sleep -Seconds 2
@@ -103,32 +110,54 @@ if ($topItems.Count -eq 1 -and $topItems[0].PSIsContainer -and -not (Test-Path (
   $sourceRoot = $topItems[0].FullName
 }
 
-$allowedRootPatterns = @('*.bat', '*.cmd', '*.ps1', '*.vbs', '*.ipynb', 'system_prompt.txt', 'version.json', 'README.md', '.gitignore', 'LICENSE')
-foreach ($pat in $allowedRootPatterns) {
-  Get-ChildItem -LiteralPath $sourceRoot -Filter $pat -File -ErrorAction SilentlyContinue | ForEach-Object {
-    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $RootDir $_.Name) -Force
+$allowedRootFiles = @('Nedjem.bat', 'Nedjem_Terminal.bat', 'version.json', 'README.md', '.gitignore', 'LICENSE')
+foreach ($f in $allowedRootFiles) {
+  $srcFile = Join-Path $sourceRoot $f
+  if (Test-Path -LiteralPath $srcFile) {
+    Copy-Item -LiteralPath $srcFile -Destination (Join-Path $RootDir $f) -Force
+  }
+}
+
+foreach ($sub in @('app', 'training')) {
+  $srcSub = Join-Path $sourceRoot $sub
+  if (Test-Path -LiteralPath $srcSub) {
+    $dstSub = Join-Path $RootDir $sub
+    if (-not (Test-Path -LiteralPath $dstSub)) { New-Item -ItemType Directory -Path $dstSub -Force | Out-Null }
+    Get-ChildItem -LiteralPath $srcSub -File | ForEach-Object {
+      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dstSub $_.Name) -Force
+    }
   }
 }
 
 $stagedBridge = Join-Path $sourceRoot 'bridge'
 if (Test-Path -LiteralPath $stagedBridge) {
   if (-not (Test-Path -LiteralPath $BridgeDir)) { New-Item -ItemType Directory -Path $BridgeDir -Force | Out-Null }
-  Get-ChildItem -LiteralPath $stagedBridge -File | Where-Object {
-    $_.Name -match '\.(mjs|html|json)$'
-  } | ForEach-Object {
+  Get-ChildItem -LiteralPath $stagedBridge -File | Where-Object { $_.Name -match '\.(mjs|html|json)$' } | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $BridgeDir $_.Name) -Force
   }
+}
+
+# Remove legacy v1.0.0 flat root scripts when upgrading to v1.0.1+
+$legacyRoot = @(
+  'Start_Local_AI.bat','Stop_Local_AI.bat','Start_Nedjem.bat','Start_Nedjem_Silent.ps1','Start_Nedjem_Terminal.bat',
+  'Stop_Nedjem.bat','Launch_Nedjem.vbs','Install_Nedjem.bat','Install_Nedjem.ps1','Install_Nedjem_Terminal.bat',
+  'Update_Nedjem.bat','Update_Nedjem.ps1','Publish_Update.ps1','Auto_Swap_Trained_Model.ps1','Watch_Trained_Model.bat',
+  'nedjem.cmd','qwen.cmd','system_prompt.txt','Colab_Train_PeakIQ_Qwen3.5_0.8B.ipynb'
+)
+foreach ($lf in $legacyRoot) {
+  $lp = Join-Path $RootDir $lf
+  if (Test-Path -LiteralPath $lp) { Remove-Item -LiteralPath $lp -Force -ErrorAction SilentlyContinue }
 }
 
 $newPkgHash = Get-FileSha256 (Join-Path $BridgeDir 'package.json')
 $npmCmd = Join-Path $RootDir 'runtime\node\npm.cmd'
 if ($newPkgHash -and $newPkgHash -ne $oldPkgHash -and (Test-Path -LiteralPath $npmCmd)) {
-  Write-Host '[Nedjem] Dependencies changed, running npm install...'
+  if (-not $Silent) { Write-Host '[Nedjem] Dependencies changed, running npm install...' }
   $nodeDir = Join-Path $RootDir 'runtime\node'
   $oldPath = $env:PATH
   $env:PATH = "$nodeDir;$oldPath"
   try {
-    & cmd.exe /c "`"$npmCmd`" install --prefix `"$BridgeDir`" --no-audit --no-fund"
+    & $npmCmd install --prefix $BridgeDir --no-audit --no-fund | Out-Null
   } finally {
     $env:PATH = $oldPath
   }
@@ -137,19 +166,18 @@ if ($newPkgHash -and $newPkgHash -ne $oldPkgHash -and (Test-Path -LiteralPath $n
 Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
 
-$vbsPath = Join-Path $RootDir 'Launch_Nedjem.vbs'
-$startBat = Join-Path $RootDir 'Start_Nedjem.bat'
-$launchTarget = if (Test-Path -LiteralPath $vbsPath) { "$env:SystemRoot\System32\wscript.exe `"$vbsPath`"" } else { "`"$startBat`"" }
-$taskName = 'Nedjem_PostUpdate_Start'
-& cmd.exe /c "schtasks /Create /TN $taskName /TR `"$launchTarget`" /SC ONCE /ST 00:00 /F" | Out-Null
-if ($LASTEXITCODE -eq 0) {
-  & cmd.exe /c "schtasks /Run /TN $taskName" | Out-Null
-  Start-Sleep -Seconds 3
-  & cmd.exe /c "schtasks /Delete /TN $taskName /F" | Out-Null
-} elseif (Test-Path -LiteralPath $vbsPath) {
-  & wscript.exe $vbsPath
-} else {
-  Start-Process -FilePath $startBat -WorkingDirectory $RootDir
+if (-not $NoRelaunch) {
+  $vbsPath = Join-Path $AppDir 'Launch_Nedjem.vbs'
+  $taskName = 'Nedjem_PostUpdate_Start'
+  $tr = "wscript.exe \`"$vbsPath\`""
+  & cmd.exe /c "schtasks /Create /TN $taskName /TR `"$tr`" /SC ONCE /ST 00:00 /F" | Out-Null
+  if ($LASTEXITCODE -eq 0) {
+    & cmd.exe /c "schtasks /Run /TN $taskName" | Out-Null
+    Start-Sleep -Seconds 3
+    & cmd.exe /c "schtasks /Delete /TN $taskName /F" | Out-Null
+  } else {
+    & wscript.exe $vbsPath
+  }
 }
 
-Write-Host "[Nedjem] Updated cleanly to v$latestVer."
+if (-not $Silent) { Write-Host "[Nedjem] Updated cleanly to v$latestVer." }

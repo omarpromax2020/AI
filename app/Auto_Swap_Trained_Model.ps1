@@ -1,12 +1,13 @@
 $ErrorActionPreference = 'SilentlyContinue'
-$RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RootDir = Split-Path -Parent $AppDir
 $targetFileName = 'qwen3.5-0.8b-peakiq-Q4_K_M.gguf'
 $destPath = Join-Path $RootDir $targetFileName
 $tmpDir = Join-Path $RootDir 'tmp'
 if (-not (Test-Path -LiteralPath $tmpDir)) { New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null }
 $logPath = Join-Path $tmpDir 'autoswap.log'
-$startBat = Join-Path $RootDir 'Start_Nedjem.bat'
-$stopBat = Join-Path $RootDir 'Stop_Nedjem.bat'
+$stopBat = Join-Path $AppDir 'Stop_Nedjem.bat'
+$vbsPath = Join-Path $AppDir 'Launch_Nedjem.vbs'
 
 function Get-BravePerson1DownloadDir {
   $localState = "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data\Local State"
@@ -69,11 +70,11 @@ while ($true) {
       Move-Item -LiteralPath $foundFile.FullName -Destination $destPath -Force
       Write-SwapLog "Moved model to $destPath"
 
-      & cmd.exe /c $stopBat
+      & cmd.exe /c "`"$stopBat`""
       Start-Sleep -Seconds 2
 
-      Start-Process -FilePath $startBat -WorkingDirectory $RootDir
-      Write-SwapLog 'Launched Nedjem with newly trained PeakIQ model. Exiting watcher.'
+      & wscript.exe $vbsPath
+      Write-SwapLog 'Launched Nedjem silently with newly trained PeakIQ model. Exiting watcher.'
       exit 0
     }
   }
