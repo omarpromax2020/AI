@@ -213,7 +213,7 @@ try {
       try {
         $sc = New-Object System.Net.Http.StreamContent($fs)
         $sc.Headers.ContentType = New-Object System.Net.Http.Headers.MediaTypeHeaderValue('application/zip')
-        $upUrl = "$uploadBase?name=$([Uri]::EscapeDataString($assetName))"
+        $upUrl = "${uploadBase}?name=$([Uri]::EscapeDataString($assetName))"
         $upResp = $apiClient.PostAsync($upUrl, $sc).GetAwaiter().GetResult()
         if (-not $upResp.IsSuccessStatusCode) {
           $upErr = $upResp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
