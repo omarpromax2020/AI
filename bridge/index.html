@@ -678,6 +678,9 @@
     <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
     </symbol>
+    <symbol id="i-power" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M18.36 6.64a9 9 0 1 1-12.73 0" /><line x1="12" y1="2" x2="12" y2="12" />
+    </symbol>
   </svg>
 
   <aside class="sidebar" id="sidebar">
@@ -724,6 +727,10 @@
           <svg class="icon"><use href="#i-code" /></svg>
           <span>API &amp; CLI</span>
         </button>
+        <button class="btn" id="quitBtn" title="Stop background engine and free RAM">
+          <svg class="icon"><use href="#i-power" /></svg>
+          <span>Quit</span>
+        </button>
       </div>
     </header>
 
@@ -756,7 +763,7 @@
       <div class="messages-col" id="messagesCol">
         <div class="empty-state" id="emptyState">
           <h1>Nedjem</h1>
-          <p>Offline Qwen3.5-0.8B assistant with real-time streaming, MCP tools, text and code attachments, terminal CLI, and a drive D:\ sandbox.</p>
+          <p>Offline Qwen3.5-0.8B assistant with real-time streaming, MCP tools, text and code attachments, terminal CLI, and a protected local workspace.</p>
         </div>
       </div>
     </section>
@@ -779,7 +786,7 @@
             <span>Send</span>
           </button>
         </div>
-        <div class="composer-hint">Offline Qwen3.5-0.8B engine &bull; Fast streaming default &bull; Drive D:\ workspace guard active</div>
+        <div class="composer-hint" id="composerHint">Offline Qwen3.5-0.8B engine &bull; Fast streaming default &bull; Protected local workspace guard active</div>
       </div>
     </div>
   </main>
@@ -800,6 +807,7 @@
       sending: false,
       abortController: null,
       activeWorkspace: 'D:\\LocalAI\\workspace',
+      installDrive: 'D',
       attachments: [],
       updateDismissed: false,
     };
@@ -906,7 +914,7 @@
       const col = $('messagesCol');
       col.innerHTML = '';
       if (state.messages.length === 0) {
-        col.innerHTML = `<div class="empty-state"><h1>Nedjem</h1><p>Offline Qwen3.5-0.8B assistant with real-time streaming, MCP tools, text and code attachments, terminal CLI, and a drive D:\\ sandbox.</p></div>`;
+        col.innerHTML = `<div class="empty-state"><h1>Nedjem</h1><p>Offline Qwen3.5-0.8B assistant with real-time streaming, MCP tools, text and code attachments, terminal CLI, and a drive ${escapeHtml(state.installDrive)}:\\ sandbox.</p></div>`;
         return;
       }
 
@@ -1224,6 +1232,10 @@
         const dot = $('healthDot');
         const txt = $('healthText');
         if (data.version) $('versionTag').textContent = `v${data.version}`;
+        if (data.installDrive) {
+          state.installDrive = String(data.installDrive).toUpperCase();
+          $('composerHint').innerHTML = `Offline Qwen3.5-0.8B engine &bull; Fast streaming default &bull; Partition ${escapeHtml(state.installDrive)}:\\ workspace guard active`;
+        }
         if (data.activeWorkspace || data.workspace) {
           updateWorkspaceUI(data.activeWorkspace || data.workspace);
         }
@@ -1272,6 +1284,18 @@
 
     $('toggleSidebarBtn').onclick = () => $('sidebar').classList.toggle('collapsed');
     $('apiDrawerBtn').onclick = () => $('apiDrawer').classList.toggle('open');
+    $('quitBtn').onclick = async () => {
+      const btn = $('quitBtn');
+      btn.disabled = true;
+      showNotice('Stopping Nedjem background engine and freeing RAM...', true);
+      try {
+        await fetch('/api/shutdown', { method: 'POST' });
+        $('healthDot').classList.remove('up');
+        $('healthText').textContent = 'Stopped';
+      } catch {
+        btn.disabled = false;
+      }
+    };
     $('noticeCloseBtn').onclick = hideNotice;
     $('newChatBtn').onclick = () => { state.chatId = null; state.messages = []; renderMessages(); loadChats(); };
 

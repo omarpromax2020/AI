@@ -9,6 +9,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
+const INSTALL_DRIVE = (path.win32.parse(ROOT_DIR).root.slice(0, 1) || 'd').toLowerCase();
 const HOST = '127.0.0.1';
 const PORT = 5050;
 const KOBOLD_BASE = 'http://127.0.0.1:5001';
@@ -20,6 +21,7 @@ const PID_FILE_PATH = path.join(ROOT_DIR, 'tmp', 'bridge.pid');
 const VERSION_FILE_PATH = path.join(ROOT_DIR, 'version.json');
 const NODE_EXE_PATH = path.join(ROOT_DIR, 'runtime', 'node', 'node.exe');
 const UPDATE_BAT_PATH = path.join(ROOT_DIR, 'Update_Nedjem.bat');
+const STOP_BAT_PATH = path.join(ROOT_DIR, 'Stop_Nedjem.bat');
 const INDEX_HTML_PATH = path.join(__dirname, 'index.html');
 const MODEL_ID = 'qwen3.5-0.8b-local';
 const MAX_TOOL_HOPS = 4;
@@ -178,6 +180,16 @@ function listChats() {
   return items;
 }
 
+function isPathAllowedForPartition(resolvedPath) {
+  if (INSTALL_DRIVE === 'c') {
+    const normWs = path.win32.normalize(DEFAULT_WORKSPACE).toLowerCase().replace(/\\+$/, '');
+    const lowerRes = path.win32.normalize(resolvedPath).toLowerCase();
+    return lowerRes === normWs || lowerRes.startsWith(`${normWs}\\`);
+  }
+  const drivePrefix = `${INSTALL_DRIVE}:\\`;
+  return path.win32.normalize(resolvedPath).toLowerCase().startsWith(drivePrefix);
+}
+
 function validateWorkspacePath(rawPath) {
   if (typeof rawPath !== 'string' || !rawPath.trim()) {
     throw new Error('Host Protection: Workspace path is required.');
@@ -190,11 +202,14 @@ function validateWorkspacePath(rawPath) {
     throw new Error('Host Protection: Path traversal (..) is blocked.');
   }
   const resolved = path.win32.resolve(trimmed);
-  if (!/^d:\\/i.test(resolved)) {
-    throw new Error(`Host Protection: Workspace must be strictly on drive D:\\ (rejected: ${resolved})`);
+  if (!isPathAllowedForPartition(resolved)) {
+    const scopeDesc = INSTALL_DRIVE === 'c'
+      ? `inside ${DEFAULT_WORKSPACE}`
+      : `strictly on drive ${INSTALL_DRIVE.toUpperCase()}:\\`;
+    throw new Error(`Host Protection: Workspace must be ${scopeDesc} (rejected: ${resolved})`);
   }
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
-    throw new Error(`Host Protection: Directory does not exist on D:\\ (${resolved})`);
+    throw new Error(`Host Protection: Directory does not exist (${resolved})`);
   }
   return resolved;
 }
@@ -207,7 +222,7 @@ function isPathInsideRoot(rawValue, rootDir) {
   if (/(^|[\\/])\.\.([\\/]|$)/.test(trimmed)) return false;
 
   const driveMatch = trimmed.match(/^([a-zA-Z]):/);
-  if (driveMatch && driveMatch[1].toLowerCase() !== 'd') return false;
+  if (driveMatch && driveMatch[1].toLowerCase() !== INSTALL_DRIVE) return false;
 
   const normalizedRoot = path.win32.normalize(rootDir).toLowerCase().replace(/\\+$/, '');
   const resolved = path.win32.isAbsolute(trimmed)
@@ -215,7 +230,7 @@ function isPathInsideRoot(rawValue, rootDir) {
     : path.win32.resolve(rootDir, trimmed);
   const lowerResolved = resolved.toLowerCase();
 
-  return lowerResolved === normalizedRoot || lowerResolved.startsWith(`${normalizedRoot}\\`);
+  return (lowerResolved === normalizedRoot || lowerResolved.startsWith(`${normalizedRoot}\\`)) && isPathAllowedForPartition(resolved);
 }
 
 function validateToolArguments(serverName, toolName, args) {
@@ -406,7 +421,7 @@ $owner.StartPosition = 'Manual'
 $owner.Location = New-Object System.Drawing.Point(-32000, -32000)
 $owner.ShowInTaskbar = $false
 $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-$dlg.Description = 'Select Nedjem Workspace Folder (Drive D:\\ Only)'
+$dlg.Description = 'Select Nedjem Workspace Folder (Drive ${INSTALL_DRIVE.toUpperCase()}:\\)'
 $dlg.SelectedPath = '${escapedStart}'
 $dlg.ShowNewFolderButton = $true
 $res = $dlg.ShowDialog($owner)
@@ -1083,16 +1098,16 @@ async function checkGitHubUpdates() {
 }
 
 function launchSelfUpdaterDetached() {
+  const escapedBat = UPDATE_BAT_PATH.replace(/'/g, "''");
   const psScript = `
 $taskName = 'Nedjem_SelfUpdate'
-$cmd = 'cmd.exe /c "' + '${UPDATE_BAT_PATH.replace(/'/g, "''")}' + '"'
-schtasks /Create /TN $taskName /TR $cmd /SC ONCE /ST 00:00 /F | Out-Null
+& cmd.exe /c "schtasks /Create /TN $taskName /TR \`"${escapedBat}\`" /SC ONCE /ST 00:00 /F" | Out-Null
 if ($LASTEXITCODE -eq 0) {
-  schtasks /Run /TN $taskName | Out-Null
-  Start-Sleep -Seconds 2
-  schtasks /Delete /TN $taskName /F | Out-Null
+  & cmd.exe /c "schtasks /Run /TN $taskName" | Out-Null
+  Start-Sleep -Seconds 3
+  & cmd.exe /c "schtasks /Delete /TN $taskName /F" | Out-Null
 } else {
-  Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'start', '""', '${UPDATE_BAT_PATH.replace(/'/g, "''")}' -WindowStyle Hidden
+  Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', 'start', '""', '${escapedBat}' -WindowStyle Hidden
 }
 `;
   const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript], {
@@ -1101,6 +1116,21 @@ if ($LASTEXITCODE -eq 0) {
     windowsHide: true,
   });
   child.unref();
+}
+
+function launchShutdownDetached() {
+  setTimeout(() => {
+    if (fs.existsSync(STOP_BAT_PATH)) {
+      const child = spawn('cmd.exe', ['/c', STOP_BAT_PATH], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+    } else {
+      process.exit(0);
+    }
+  }, 300);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -1130,6 +1160,7 @@ const server = http.createServer(async (req, res) => {
         app: meta.name,
         version: meta.version,
         repo: meta.repo,
+        installDrive: INSTALL_DRIVE.toUpperCase(),
         koboldUp: kobold.up,
         koboldModel: kobold.modelName,
         model: MODEL_ID,
@@ -1139,6 +1170,12 @@ const server = http.createServer(async (req, res) => {
         toolCount: toolRegistry.size,
         compactTools: Object.keys(COMPACT_TOOL_SPECS).filter((t) => toolRegistry.has(t)),
       });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/shutdown') {
+      sendJson(res, 200, { ok: true, status: 'stopping' });
+      launchShutdownDetached();
       return;
     }
 

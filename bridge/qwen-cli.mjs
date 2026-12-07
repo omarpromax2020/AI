@@ -6,6 +6,8 @@ import { spawn, spawnSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
+const INSTALL_DRIVE = (path.win32.parse(ROOT_DIR).root.slice(0, 1) || 'd').toLowerCase();
+const DEFAULT_WORKSPACE = path.join(ROOT_DIR, 'workspace');
 const API_BASE = 'http://127.0.0.1:5050';
 const START_BAT = path.join(ROOT_DIR, 'Start_Nedjem.bat');
 const IGNORED_DIRS = new Set(['node_modules', '.git', 'build', '.gradle', 'dist', '__pycache__']);
@@ -16,13 +18,20 @@ const TEXT_EXTS = new Set([
   '.sql', '.sh', '.env', '.ini', '.csv', '.log',
 ]);
 
-function isDriveD(targetPath) {
-  return /^d:\\/i.test(path.win32.resolve(targetPath));
+function isAllowedDrive(targetPath) {
+  const resolved = path.win32.resolve(targetPath);
+  if (INSTALL_DRIVE === 'c') {
+    const normWs = path.win32.normalize(DEFAULT_WORKSPACE).toLowerCase().replace(/\\+$/, '');
+    const lowerRes = resolved.toLowerCase();
+    return lowerRes === normWs || lowerRes.startsWith(`${normWs}\\`);
+  }
+  const allowedPrefix = `${INSTALL_DRIVE}:\\`;
+  return resolved.toLowerCase().startsWith(allowedPrefix);
 }
 
 function resolveSafeCwdPath(cwd, rawRelPath) {
-  if (!isDriveD(cwd)) {
-    throw new Error('Host Protection: file edits and commands are only allowed inside drive D:\\');
+  if (!isAllowedDrive(cwd)) {
+    throw new Error(`Host Protection: file edits and commands are only allowed on partition ${INSTALL_DRIVE.toUpperCase()}:\\`);
   }
   const trimmed = String(rawRelPath || '').trim().replace(/^["']|["']$/g, '');
   if (!trimmed) throw new Error('Host Protection: empty path rejected.');
@@ -46,15 +55,15 @@ function resolveSafeCwdPath(cwd, rawRelPath) {
   if (normRes !== normCwd && !normRes.startsWith(`${normCwd}\\`)) {
     throw new Error('Host Protection: path escapes current working directory.');
   }
-  if (!isDriveD(resolved)) {
-    throw new Error('Host Protection: target path must be on drive D:\\');
+  if (!isAllowedDrive(resolved)) {
+    throw new Error(`Host Protection: target path must remain on partition ${INSTALL_DRIVE.toUpperCase()}:\\`);
   }
   return resolved;
 }
 
 function isDangerousCommand(cmd, cwd) {
-  if (!isDriveD(cwd)) {
-    return 'Host Protection: file edits and commands are only allowed inside drive D:\\';
+  if (!isAllowedDrive(cwd)) {
+    return `Host Protection: file edits and commands are only allowed on partition ${INSTALL_DRIVE.toUpperCase()}:\\`;
   }
   const raw = String(cmd || '').trim();
   if (!raw) return 'Empty command rejected.';
@@ -173,7 +182,7 @@ function buildDeterministicContext(userMessage, cwd) {
     }
   }
 
-  if (isDriveD(cwd)) {
+  if (isAllowedDrive(cwd)) {
     const lowerMsg = userMessage.toLowerCase();
     const attached = [];
     for (const rel of files) {
@@ -196,9 +205,9 @@ function buildDeterministicContext(userMessage, cwd) {
 }
 
 function buildCliSystemPrompt(cwd) {
-  const driveNotice = isDriveD(cwd)
-    ? 'Working directory is on D:\\; file/command actions are allowed with user confirmation.'
-    : 'Working directory is NOT on D:\\; answer in chat ONLY and NEVER emit <READ>, <WRITE>, or <RUN>.';
+  const driveNotice = isAllowedDrive(cwd)
+    ? `Working directory is inside allowed partition ${INSTALL_DRIVE.toUpperCase()}:\\; file/command actions are allowed with user confirmation.`
+    : `Working directory is outside allowed partition ${INSTALL_DRIVE.toUpperCase()}:\\; answer in chat ONLY and NEVER emit <READ>, <WRITE>, or <RUN>.`;
   return [
     'You are Nedjem (powered by Qwen3.5-0.8B offline), a precise terminal coding & media assistant.',
     'STRICT RULE: ALWAYS reply strictly in concise, clear ENGLISH ONLY. NEVER output Arabic characters even if the user writes in Arabic or Franco-Arabic.',
@@ -432,8 +441,8 @@ async function main() {
   }
 
   console.log(`Nedjem CLI (English-Only Terminal) | CWD: ${cwd}`);
-  if (!isDriveD(cwd)) {
-    console.log('Host Protection: Non-D:\\ folder detected. Chat allowed; file edits and commands are blocked.');
+  if (!isAllowedDrive(cwd)) {
+    console.log(`Host Protection: Folder outside partition ${INSTALL_DRIVE.toUpperCase()}:\\ detected. Chat allowed; file edits and commands are blocked.`);
   }
   console.log('Type your request naturally, "clear" to reset context, or "exit" to quit.\n');
 

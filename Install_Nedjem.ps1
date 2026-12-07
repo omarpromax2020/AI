@@ -1,11 +1,91 @@
 param(
-  [switch]$TerminalOnly
+  [switch]$TerminalOnly,
+  [string]$InstallDir,
+  [switch]$NonInteractive
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Net.Http
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-$RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$SourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+function Select-TargetInstallDir {
+  if ($InstallDir) {
+    return [System.IO.Path]::GetFullPath($InstallDir.Trim())
+  }
+  $hasLocalGguf = [bool](Get-ChildItem -LiteralPath $SourceDir -Filter '*.gguf' -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 300MB } | Select-Object -First 1)
+  $sourceDrive = ([System.IO.Path]::GetPathRoot($SourceDir)).TrimEnd('\').TrimEnd(':').ToUpper()
+
+  if ($NonInteractive) {
+    return $SourceDir
+  }
+
+  $drives = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Sort-Object DeviceID)
+  Write-Host ''
+  Write-Host '=== Nedjem Installer - Partition & Workspace Setup ===' -ForegroundColor Cyan
+  foreach ($d in $drives) {
+    $freeGB = [math]::Round($d.FreeSpace / 1GB, 2)
+    $letter = $d.DeviceID.TrimEnd(':').ToUpper()
+    $tag = if ($letter -ne 'C') { '[Recommended]' } else { '[System Drive]' }
+    Write-Host ("  {0}:\  ({1} GB free) {2}" -f $letter, $freeGB, $tag)
+  }
+
+  if ($hasLocalGguf -and $sourceDrive -ne 'C') {
+    Write-Host ''
+    $reuse = Read-Host "Existing Nedjem installation found at '$SourceDir'. Keep this location? (Y/n)"
+    if ([string]::IsNullOrWhiteSpace($reuse) -or $reuse -match '^[yY]') {
+      return $SourceDir
+    }
+  }
+
+  $nonC = $drives | Where-Object { $_.DeviceID -ne 'C:' } | Select-Object -First 1
+  $defaultDrive = if ($sourceDrive -and $sourceDrive -ne 'C') { $sourceDrive } elseif ($nonC) { $nonC.DeviceID.TrimEnd(':').ToUpper() } else { 'D' }
+  $validLetters = @($drives | ForEach-Object { $_.DeviceID.TrimEnd(':').ToUpper() })
+
+  Write-Host ''
+  $chosenDrive = (Read-Host "Which partition do you want to install Nedjem on? [Default: $defaultDrive]").Trim().TrimEnd(':').TrimEnd('\').ToUpper()
+  if ([string]::IsNullOrWhiteSpace($chosenDrive)) { $chosenDrive = $defaultDrive }
+  if ($validLetters -notcontains $chosenDrive) {
+    throw "Invalid or unavailable drive letter '$chosenDrive'."
+  }
+
+  $defaultFolder = 'Nedjem'
+  $chosenFolder = (Read-Host "Folder name on ${chosenDrive}:\ (workspace will be at ${chosenDrive}:\<Folder>\workspace) [Default: $defaultFolder]").Trim().Trim('\')
+  if ([string]::IsNullOrWhiteSpace($chosenFolder)) { $chosenFolder = $defaultFolder }
+  $chosenFolder = $chosenFolder -replace '[:*?"<>|]', '_'
+
+  return [System.IO.Path]::GetFullPath("${chosenDrive}:\$chosenFolder")
+}
+
+function Copy-NedjemFilesToTarget([string]$Src, [string]$Dst) {
+  if ([System.IO.Path]::GetFullPath($Src).TrimEnd('\') -ieq [System.IO.Path]::GetFullPath($Dst).TrimEnd('\')) {
+    return
+  }
+  Write-Host "[Nedjem] Copying Nedjem files to $Dst ..."
+  $dstBridge = Join-Path $Dst 'bridge'
+  if (-not (Test-Path -LiteralPath $Dst)) { New-Item -ItemType Directory -Path $Dst -Force | Out-Null }
+  if (-not (Test-Path -LiteralPath $dstBridge)) { New-Item -ItemType Directory -Path $dstBridge -Force | Out-Null }
+
+  $rootPatterns = @('*.bat', '*.cmd', '*.ps1', '*.vbs', '*.txt', '*.md', '*.json', '*.ipynb', '.gitignore', 'LICENSE')
+  foreach ($pat in $rootPatterns) {
+    Get-ChildItem -LiteralPath $Src -Filter $pat -File -ErrorAction SilentlyContinue | ForEach-Object {
+      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $Dst $_.Name) -Force
+    }
+  }
+  $srcBridge = Join-Path $Src 'bridge'
+  if (Test-Path -LiteralPath $srcBridge) {
+    Get-ChildItem -LiteralPath $srcBridge -File -ErrorAction SilentlyContinue | Where-Object {
+      $_.Name -match '\.(mjs|html|json)$'
+    } | ForEach-Object {
+      Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dstBridge $_.Name) -Force
+    }
+  }
+}
+
+$RootDir = Select-TargetInstallDir
+Copy-NedjemFilesToTarget -Src $SourceDir -Dst $RootDir
+
 $TmpDir = Join-Path $RootDir 'tmp'
 $WorkspaceDir = Join-Path $RootDir 'workspace'
 $ReposDir = Join-Path $WorkspaceDir 'repos'
@@ -20,6 +100,8 @@ foreach ($d in @($TmpDir, $WorkspaceDir, $ReposDir, $ChatsDir, $RuntimeDir, $Mcp
     New-Item -ItemType Directory -Path $d -Force | Out-Null
   }
 }
+
+Write-Host "[Nedjem] Workspace folder ready: $WorkspaceDir"
 
 $env:TEMP = $TmpDir
 $env:TMP = $TmpDir
@@ -110,7 +192,6 @@ if (-not (Test-Path -LiteralPath $nodeExe)) {
   Invoke-StreamDownload $nodeZipUrl $nodeZip 15MB
   $extractDir = Join-Path $TmpDir 'node-extract'
   if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force }
-  Add-Type -AssemblyName System.IO.Compression.FileSystem
   [System.IO.Compression.ZipFile]::ExtractToDirectory($nodeZip, $extractDir)
   $innerDir = Get-ChildItem -LiteralPath $extractDir -Directory | Select-Object -First 1
   if (-not $innerDir) { throw 'Node.js zip extraction failed.' }
@@ -154,19 +235,22 @@ if ($profText -match 'function\s+nedjem\b[^\r\n]*') {
 }
 
 if ($TerminalOnly) {
-  Write-Host '[Nedjem] Installation complete (Terminal Edition). Launching terminal CLI...'
+  Write-Host "[Nedjem] Installation complete at $RootDir (Terminal Edition). Launching terminal CLI..."
   & cmd.exe /c "`"$(Join-Path $RootDir 'Start_Nedjem_Terminal.bat')`""
   exit $LASTEXITCODE
 }
 
 $desktop = [Environment]::GetFolderPath('Desktop')
 $lnkPath = Join-Path $desktop 'Nedjem.lnk'
+$vbsPath = Join-Path $RootDir 'Launch_Nedjem.vbs'
 $ws = New-Object -ComObject WScript.Shell
 $sc = $ws.CreateShortcut($lnkPath)
-$sc.TargetPath = Join-Path $RootDir 'Start_Nedjem.bat'
+$sc.TargetPath = "$env:SystemRoot\System32\wscript.exe"
+$sc.Arguments = "`"$vbsPath`""
 $sc.WorkingDirectory = $RootDir
 $sc.Description = 'Nedjem Offline AI'
+$sc.IconLocation = "$env:SystemRoot\System32\shell32.dll,23"
 $sc.Save()
 
-Write-Host '[Nedjem] Installation complete. Launching Nedjem...'
-Start-Process -FilePath (Join-Path $RootDir 'Start_Nedjem.bat') -WorkingDirectory $RootDir
+Write-Host "[Nedjem] Installation complete at $RootDir. Starting silently..."
+& wscript.exe $vbsPath

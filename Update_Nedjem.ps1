@@ -103,7 +103,7 @@ if ($topItems.Count -eq 1 -and $topItems[0].PSIsContainer -and -not (Test-Path (
   $sourceRoot = $topItems[0].FullName
 }
 
-$allowedRootPatterns = @('*.bat', '*.cmd', '*.ps1', '*.ipynb', 'system_prompt.txt', 'version.json', 'README.md', '.gitignore', 'LICENSE')
+$allowedRootPatterns = @('*.bat', '*.cmd', '*.ps1', '*.vbs', '*.ipynb', 'system_prompt.txt', 'version.json', 'README.md', '.gitignore', 'LICENSE')
 foreach ($pat in $allowedRootPatterns) {
   Get-ChildItem -LiteralPath $sourceRoot -Filter $pat -File -ErrorAction SilentlyContinue | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $RootDir $_.Name) -Force
@@ -137,13 +137,17 @@ if ($newPkgHash -and $newPkgHash -ne $oldPkgHash -and (Test-Path -LiteralPath $n
 Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
 
+$vbsPath = Join-Path $RootDir 'Launch_Nedjem.vbs'
 $startBat = Join-Path $RootDir 'Start_Nedjem.bat'
+$launchTarget = if (Test-Path -LiteralPath $vbsPath) { "$env:SystemRoot\System32\wscript.exe `"$vbsPath`"" } else { "`"$startBat`"" }
 $taskName = 'Nedjem_PostUpdate_Start'
-& schtasks /Create /TN $taskName /TR "`"$startBat`"" /SC ONCE /ST 00:00 /F | Out-Null
+& cmd.exe /c "schtasks /Create /TN $taskName /TR `"$launchTarget`" /SC ONCE /ST 00:00 /F" | Out-Null
 if ($LASTEXITCODE -eq 0) {
-  & schtasks /Run /TN $taskName | Out-Null
-  Start-Sleep -Seconds 2
-  & schtasks /Delete /TN $taskName /F | Out-Null
+  & cmd.exe /c "schtasks /Run /TN $taskName" | Out-Null
+  Start-Sleep -Seconds 3
+  & cmd.exe /c "schtasks /Delete /TN $taskName /F" | Out-Null
+} elseif (Test-Path -LiteralPath $vbsPath) {
+  & wscript.exe $vbsPath
 } else {
   Start-Process -FilePath $startBat -WorkingDirectory $RootDir
 }
