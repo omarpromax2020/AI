@@ -26,6 +26,10 @@ function Select-TargetInstallDir {
   $sourceDrive = ([System.IO.Path]::GetPathRoot($SourceDir)).TrimEnd('\').TrimEnd(':').ToUpper()
 
   if ($NonInteractive) {
+    if ($sourceDrive -eq 'C') {
+      $nonC = Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Where-Object { $_.DeviceID -ne 'C:' } | Sort-Object DeviceID | Select-Object -First 1
+      if ($nonC) { return "$($nonC.DeviceID)\Nedjem" }
+    }
     return $SourceDir
   }
 
@@ -109,7 +113,7 @@ function Copy-NedjemFilesToTarget([string]$Src, [string]$Dst) {
     if (-not (Test-Path -LiteralPath $targetSub)) { New-Item -ItemType Directory -Path $targetSub -Force | Out-Null }
   }
 
-  foreach ($f in @('Nedjem.bat', 'Nedjem_Terminal.bat', 'README.md', 'LICENSE', 'version.json', '.gitignore')) {
+  foreach ($f in @('Nedjem.exe', 'Nedjem.exe.config', 'Nedjem_Terminal.bat', 'README.md', 'LICENSE', 'version.json', '.gitignore')) {
     $p = Join-Path $Src $f
     if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $Dst $f) -Force }
   }
@@ -162,6 +166,13 @@ Write-Utf8NoBom (Join-Path $RootDir 'settings_pointer.json') (@{ settingsDir = $
 Write-Host "[Nedjem] Workspace folder ready: $WorkspaceDir"
 Write-Host "[Nedjem] Fast settings folder (<20 KB): $ChosenSettingsDir"
 
+function Write-SetupStatus([string]$Stage, [int]$Percent, [string]$Detail) {
+  try {
+    $obj = [ordered]@{ stage = $Stage; percent = $Percent; detail = $Detail }
+    Write-Utf8NoBom (Join-Path $TmpDir 'setup_status.json') ($obj | ConvertTo-Json -Compress)
+  } catch {}
+}
+
 $env:TEMP = $TmpDir
 $env:TMP = $TmpDir
 $env:npm_config_cache = Join-Path $TmpDir 'npm-cache'
@@ -175,12 +186,13 @@ function New-HttpClient([int]$TimeoutMinutes = 30) {
   return $client
 }
 
-function Invoke-StreamDownload([string]$Url, [string]$DestPath, [long]$MinBytes) {
+function Invoke-StreamDownload([string]$Url, [string]$DestPath, [long]$MinBytes, [string]$StageLabel, [int]$BasePct, [int]$SpanPct) {
   $tmpPart = "$DestPath.download"
   if (Test-Path -LiteralPath $tmpPart) { Remove-Item -LiteralPath $tmpPart -Force }
   $client = New-HttpClient 30
   try {
     Write-Host "[Nedjem] Downloading $Url ..."
+    Write-SetupStatus $StageLabel $BasePct "Connecting to $([Uri]::new($Url).Host)..."
     $resp = $client.GetAsync($Url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
     if (-not $resp.IsSuccessStatusCode) {
       throw "HTTP $([int]$resp.StatusCode) downloading $Url"
@@ -191,7 +203,7 @@ function Invoke-StreamDownload([string]$Url, [string]$DestPath, [long]$MinBytes)
     try {
       $buffer = New-Object byte[] 1048576
       $written = 0L
-      $nextReport = 25MB
+      $nextReport = 10MB
       while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
         $outStream.Write($buffer, 0, $read)
         $written += $read
@@ -201,11 +213,14 @@ function Invoke-StreamDownload([string]$Url, [string]$DestPath, [long]$MinBytes)
           if ($totalBytes -and $totalBytes -gt 0) {
             $mbTotal = [math]::Round($totalBytes / 1MB, 1)
             $pct = [math]::Round(($written / $totalBytes) * 100, 0)
+            $overall = [Math]::Min(99, $BasePct + [int][Math]::Round(($written / $totalBytes) * $SpanPct))
             Write-Host "[Nedjem] Progress: $mbDone / $mbTotal MB ($pct%)"
+            Write-SetupStatus $StageLabel $overall "$mbDone / $mbTotal MB ($pct%)"
           } else {
             Write-Host "[Nedjem] Progress: $mbDone MB"
+            Write-SetupStatus $StageLabel $BasePct "$mbDone MB downloaded"
           }
-          $nextReport += 25MB
+          $nextReport += 10MB
         }
       }
       $outStream.Flush()
@@ -238,7 +253,7 @@ if (-not (Test-Path -LiteralPath $koboldPath) -or (Get-Item -LiteralPath $kobold
   } finally {
     $client.Dispose()
   }
-  Invoke-StreamDownload $koboldUrl $koboldPath 50MB
+  Invoke-StreamDownload $koboldUrl $koboldPath 50MB 'Downloading AI Engine (KoboldCpp)...' 5 35
 } else {
   Write-Host '[Nedjem] koboldcpp-oldpc.exe already present.'
 }
@@ -247,7 +262,7 @@ $existingGguf = Get-ChildItem -LiteralPath $RootDir -Filter '*.gguf' -File -Erro
 if (-not $existingGguf) {
   $ggufDest = Join-Path $RootDir 'Huihui-Qwen3.5-0.8B-abliterated.Q4_K_M.gguf'
   $ggufUrl = 'https://huggingface.co/mradermacher/Huihui-Qwen3.5-0.8B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-0.8B-abliterated.Q4_K_M.gguf'
-  Invoke-StreamDownload $ggufUrl $ggufDest 300MB
+  Invoke-StreamDownload $ggufUrl $ggufDest 300MB 'Downloading Qwen3.5-0.8B Model...' 40 40
 } else {
   Write-Host "[Nedjem] GGUF model already present: $($existingGguf.Name)"
 }
@@ -265,7 +280,7 @@ if (-not (Test-Path -LiteralPath $nodeExe)) {
     $client.Dispose()
   }
   $nodeZip = Join-Path $TmpDir 'node-win-x64.zip'
-  Invoke-StreamDownload $nodeZipUrl $nodeZip 15MB
+  Invoke-StreamDownload $nodeZipUrl $nodeZip 15MB 'Downloading Portable Node.js LTS...' 80 10
   $extractDir = Join-Path $TmpDir 'node-extract'
   if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force }
   [System.IO.Compression.ZipFile]::ExtractToDirectory($nodeZip, $extractDir)
@@ -285,6 +300,7 @@ if (-not (Test-Path -LiteralPath $nmDir)) {
   $npmCmd = Join-Path $NodeDir 'npm.cmd'
   if (-not (Test-Path -LiteralPath $npmCmd)) { throw "npm.cmd not found in $NodeDir" }
   Write-Host '[Nedjem] Installing bridge & MCP dependencies...'
+  Write-SetupStatus 'Installing 3 MCP servers (filesystem, sequential-thinking, memory)...' 92 'Running portable npm install...'
   $oldPath = $env:PATH
   $env:PATH = "$NodeDir;$oldPath"
   try {
@@ -313,28 +329,29 @@ if ($profText -match 'function\s+nedjem\b[^\r\n]*') {
 if (-not $TerminalOnly) {
   $desktop = [Environment]::GetFolderPath('Desktop')
   $lnkPath = Join-Path $desktop 'Nedjem.lnk'
-  $vbsPath = Join-Path $AppDir 'Launch_Nedjem.vbs'
+  $exePath = Join-Path $RootDir 'Nedjem.exe'
   $ws = New-Object -ComObject WScript.Shell
   $sc = $ws.CreateShortcut($lnkPath)
-  $sc.TargetPath = "$env:SystemRoot\System32\wscript.exe"
-  $sc.Arguments = "`"$vbsPath`""
+  $sc.TargetPath = $exePath
+  $sc.Arguments = ''
   $sc.WorkingDirectory = $RootDir
   $sc.Description = 'Nedjem Offline AI'
   $sc.IconLocation = "$env:SystemRoot\System32\shell32.dll,23"
   $sc.Save()
 }
 
+Write-SetupStatus 'Setup complete! Starting Nedjem engine...' 98 "Installed at $RootDir"
 Write-Host "[Nedjem] Setup complete at $RootDir."
 if ($movedToNewDir -and -not $NonInteractive) {
   if ($TerminalOnly) {
     & cmd.exe /c "`"$(Join-Path $RootDir 'Nedjem_Terminal.bat')`""
   } else {
-    & wscript.exe (Join-Path $AppDir 'Launch_Nedjem.vbs')
+    Start-Process -FilePath (Join-Path $RootDir 'Nedjem.exe') -WorkingDirectory $RootDir
   }
 } elseif (-not $SkipLaunch) {
   if ($TerminalOnly) {
     & cmd.exe /c "`"$(Join-Path $RootDir 'Nedjem_Terminal.bat')`""
   } else {
-    & wscript.exe (Join-Path $AppDir 'Launch_Nedjem.vbs')
+    Start-Process -FilePath (Join-Path $RootDir 'Nedjem.exe') -WorkingDirectory $RootDir
   }
 }

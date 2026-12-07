@@ -33,7 +33,9 @@ Set-Content -LiteralPath $versionPath -Value ($meta | ConvertTo-Json -Depth 4) -
 
 $desktopRelFiles = @(
   '.gitignore', 'LICENSE', 'README.md', 'version.json',
-  'Nedjem.bat', 'Nedjem_Terminal.bat',
+  'Nedjem.exe', 'Nedjem.exe.config', 'Nedjem_Terminal.bat',
+  'app\NedjemHost.cs', 'app\Build_Nedjem_Exe.ps1',
+  'app\Microsoft.Web.WebView2.Core.dll', 'app\Microsoft.Web.WebView2.WinForms.dll', 'app\WebView2Loader.dll',
   'app\Launch_Nedjem.vbs', 'app\Start_Nedjem_Silent.ps1', 'app\Start_Nedjem.bat', 'app\Stop_Nedjem.bat',
   'app\nedjem.cmd', 'app\system_prompt.txt',
   'app\Install_Nedjem.ps1', 'app\Update_Nedjem.ps1', 'app\Publish_Update.ps1',
@@ -56,6 +58,7 @@ $terminalRelFiles = @(
 function Test-RepoSecretLeak([string[]]$RelPaths) {
   $secretPatterns = @('ghp_[A-Za-z0-9]{20,}', 'github_pat_[A-Za-z0-9_]{20,}', 'AIza[0-9A-Za-z_-]{25,}', 'sk-[A-Za-z0-9]{20,}')
   foreach ($rel in $RelPaths) {
+    if ($rel -match '\.(exe|dll|png|zip)$') { continue }
     $full = Join-Path $RootDir $rel
     if (-not (Test-Path -LiteralPath $full)) { continue }
     $raw = Get-Content -LiteralPath $full -Raw -ErrorAction SilentlyContinue

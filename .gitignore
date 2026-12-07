@@ -1,6 +1,6 @@
-# Models, binaries, and runtimes
+# Heavy runtime binaries, models, and packages
 *.gguf
-*.exe
+koboldcpp*.exe
 *.zip
 *.pdf
 *.bak

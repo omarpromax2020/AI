@@ -100,6 +100,10 @@ if (Test-Path -LiteralPath $stopBat) {
   & cmd.exe /c "`"$stopBat`""
   Start-Sleep -Seconds 2
 }
+if (-not $NoRelaunch) {
+  Stop-Process -Name 'Nedjem' -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 600
+}
 
 if (Test-Path -LiteralPath $stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force }
 [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $stagingDir)
@@ -110,7 +114,7 @@ if ($topItems.Count -eq 1 -and $topItems[0].PSIsContainer -and -not (Test-Path (
   $sourceRoot = $topItems[0].FullName
 }
 
-$allowedRootFiles = @('Nedjem.bat', 'Nedjem_Terminal.bat', 'version.json', 'README.md', '.gitignore', 'LICENSE')
+$allowedRootFiles = @('Nedjem.exe', 'Nedjem.exe.config', 'Nedjem_Terminal.bat', 'version.json', 'README.md', '.gitignore', 'LICENSE')
 foreach ($f in $allowedRootFiles) {
   $srcFile = Join-Path $sourceRoot $f
   if (Test-Path -LiteralPath $srcFile) {
@@ -139,7 +143,7 @@ if (Test-Path -LiteralPath $stagedBridge) {
 
 # Remove legacy v1.0.0 flat root scripts when upgrading to v1.0.1+
 $legacyRoot = @(
-  'Start_Local_AI.bat','Stop_Local_AI.bat','Start_Nedjem.bat','Start_Nedjem_Silent.ps1','Start_Nedjem_Terminal.bat',
+  'Nedjem.bat','Start_Local_AI.bat','Stop_Local_AI.bat','Start_Nedjem.bat','Start_Nedjem_Silent.ps1','Start_Nedjem_Terminal.bat',
   'Stop_Nedjem.bat','Launch_Nedjem.vbs','Install_Nedjem.bat','Install_Nedjem.ps1','Install_Nedjem_Terminal.bat',
   'Update_Nedjem.bat','Update_Nedjem.ps1','Publish_Update.ps1','Auto_Swap_Trained_Model.ps1','Watch_Trained_Model.bat',
   'nedjem.cmd','qwen.cmd','system_prompt.txt','Colab_Train_PeakIQ_Qwen3.5_0.8B.ipynb'
@@ -167,14 +171,17 @@ Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
 
 if (-not $NoRelaunch) {
+  $exePath = Join-Path $RootDir 'Nedjem.exe'
   $vbsPath = Join-Path $AppDir 'Launch_Nedjem.vbs'
+  $targetLaunch = if (Test-Path -LiteralPath $exePath) { "\`"$exePath\`"" } else { "wscript.exe \`"$vbsPath\`"" }
   $taskName = 'Nedjem_PostUpdate_Start'
-  $tr = "wscript.exe \`"$vbsPath\`""
-  & cmd.exe /c "schtasks /Create /TN $taskName /TR `"$tr`" /SC ONCE /ST 00:00 /F" | Out-Null
+  & cmd.exe /c "schtasks /Create /TN $taskName /TR `"$targetLaunch`" /SC ONCE /ST 00:00 /F" | Out-Null
   if ($LASTEXITCODE -eq 0) {
     & cmd.exe /c "schtasks /Run /TN $taskName" | Out-Null
     Start-Sleep -Seconds 3
     & cmd.exe /c "schtasks /Delete /TN $taskName /F" | Out-Null
+  } elseif (Test-Path -LiteralPath $exePath) {
+    Start-Process -FilePath $exePath -WorkingDirectory $RootDir
   } else {
     & wscript.exe $vbsPath
   }

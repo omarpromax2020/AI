@@ -2,7 +2,8 @@ param(
   [switch]$Headless,
   [switch]$KeepAlive,
   [switch]$SkipAutoUpdate,
-  [switch]$TerminalMode
+  [switch]$TerminalMode,
+  [switch]$AutoInstall
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -24,6 +25,19 @@ foreach ($d in @($TmpDir, $WorkspaceDir, $ReposDir, $ChatsDir, $AppDataDir)) {
 
 $env:TEMP = $TmpDir
 $env:TMP = $TmpDir
+
+function Set-BootStatus([string]$Stage, [int]$Percent, [string]$Detail) {
+  try {
+    $enc = New-Object System.Text.UTF8Encoding $false
+    $json = (@{ stage = $Stage; percent = $Percent; detail = $Detail } | ConvertTo-Json -Compress)
+    [System.IO.File]::WriteAllText((Join-Path $TmpDir 'setup_status.json'), $json, $enc)
+  } catch {}
+}
+
+function Clear-BootStatus {
+  $p = Join-Path $TmpDir 'setup_status.json'
+  if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+}
 
 function Get-FastSettings {
   $defaults = @{ autoUpdate = $true; autoReclaimRam = $true }
@@ -80,11 +94,17 @@ if (-not (Test-InstallationComplete)) {
     [System.Console]::Error.WriteLine('[ERROR] Missing Nedjem binaries and Install_Nedjem.ps1.')
     exit 1
   }
-  $argStr = "-NoProfile -ExecutionPolicy Bypass -File `"$installPs1`" -SkipLaunch"
-  if ($TerminalMode) { $argStr += ' -TerminalOnly' }
-  $instProc = Start-Process -FilePath 'powershell.exe' -ArgumentList $argStr -Wait -PassThru
-  if ($instProc -and $instProc.ExitCode -ne 0) {
-    exit $instProc.ExitCode
+  Set-BootStatus 'Downloading Nedjem components (first run)...' 5 'Preparing automatic installation...'
+  if ($AutoInstall) {
+    & $installPs1 -NonInteractive -SkipLaunch -TerminalOnly:$TerminalMode | Out-Null
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  } else {
+    $argStr = "-NoProfile -ExecutionPolicy Bypass -File `"$installPs1`" -SkipLaunch"
+    if ($TerminalMode) { $argStr += ' -TerminalOnly' }
+    $instProc = Start-Process -FilePath 'powershell.exe' -ArgumentList $argStr -Wait -PassThru
+    if ($instProc -and $instProc.ExitCode -ne 0) {
+      exit $instProc.ExitCode
+    }
   }
   if (-not (Test-InstallationComplete)) {
     exit 0
@@ -124,10 +144,11 @@ if (-not $SkipAutoUpdate -and $fastCfg.autoUpdate) {
           $latestVer = ([string]$rel.tag_name) -replace '^[vV]', ''
           $asset = $rel.assets | Where-Object { $_.name -match '^Nedjem-v[\d.]+\.zip$' } | Select-Object -First 1
           if ($asset -and (Compare-Semver $latestVer $curVer) -gt 0) {
+            Set-BootStatus "Updating Nedjem to v$latestVer..." 30 'Applying automatic update from GitHub...'
             & $updatePs1 -Silent -NoRelaunch | Out-Null
             if ($LASTEXITCODE -eq 0) {
               $selfScript = Join-Path $AppDir 'Start_Nedjem_Silent.ps1'
-              & $selfScript -Headless:$Headless -KeepAlive:$KeepAlive -SkipAutoUpdate -TerminalMode:$TerminalMode
+              & $selfScript -Headless:$Headless -KeepAlive:$KeepAlive -SkipAutoUpdate -TerminalMode:$TerminalMode -AutoInstall:$AutoInstall
               exit $LASTEXITCODE
             }
           }
@@ -194,6 +215,7 @@ $serverMjs = Join-Path $RootDir 'bridge\server.mjs'
 $stopBat = Join-Path $AppDir 'Stop_Nedjem.bat'
 
 if (-not (Test-LocalPort 5001)) {
+  Set-BootStatus 'Loading Qwen3.5-0.8B offline engine...' 45 'Running quietly with low-RAM protection...'
   $hw = Get-HardwareKoboldFlags
   $koboldArgs = @(
     '--model', "`"$ggufPath`"",
@@ -217,12 +239,13 @@ if (-not (Test-LocalPort 5001)) {
   }
 }
 
-if (-not (Wait-LocalHttp 'http://127.0.0.1:5001/api/v1/model' '' 120)) {
-  [System.Console]::Error.WriteLine('[ERROR] KoboldCpp failed to respond on port 5001 within 120s.')
+if (-not (Wait-LocalHttp 'http://127.0.0.1:5001/api/v1/model' '' 150)) {
+  [System.Console]::Error.WriteLine('[ERROR] KoboldCpp failed to respond on port 5001 within 150s.')
   exit 1
 }
 
 if (-not (Test-LocalPort 5050)) {
+  Set-BootStatus 'Connecting 3 MCP servers...' 82 'Starting Nedjem bridge & sandbox...'
   $np = Start-Process -FilePath $nodeExe -ArgumentList "`"$serverMjs`"" -WorkingDirectory $RootDir -WindowStyle Hidden `
     -RedirectStandardOutput (Join-Path $TmpDir 'bridge.log') `
     -RedirectStandardError (Join-Path $TmpDir 'bridge.err.log') -PassThru
@@ -236,12 +259,14 @@ if (-not (Wait-LocalHttp 'http://127.0.0.1:5050/api/health' '"ok"\s*:\s*true' 30
   exit 1
 }
 
+Clear-BootStatus
+
 if ($Headless) {
   exit 0
 }
 
 $browserCandidates = @(
-  "$env:ProgramFiles(x86)\Microsoft\Edge\Application\msedge.exe",
+  "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
   "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
   "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe",
   "$env:ProgramFiles\BraveSoftware\Brave-Browser\Application\brave.exe"

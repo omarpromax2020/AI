@@ -711,9 +711,9 @@
         </button>
       </div>
       <div class="topbar-right">
-        <button class="btn btn-toggle btn-mcp" id="mcpToggle">
+        <button class="btn btn-toggle btn-mcp active" id="mcpToggle">
           <svg class="icon"><use href="#i-wrench" /></svg>
-          <span id="mcpToggleText">MCP tools: off</span>
+          <span id="mcpToggleText">MCP: auto</span>
         </button>
         <button class="btn btn-toggle btn-approval" id="approvalToggle">
           <svg class="icon"><use href="#i-shield" /></svg>
@@ -756,7 +756,8 @@
       <div class="api-pair"><span class="api-label">Model:</span> <code class="api-code">qwen3.5-0.8b-local</code></div>
       <div class="api-pair"><span class="api-label">Terminal:</span> <code class="api-code">nedjem</code></div>
       <div class="api-pair"><span class="api-label">Training:</span> <code class="api-code">training\Colab_Train_PeakIQ_Qwen3.5_0.8B.ipynb</code></div>
-      <div class="api-pair"><span class="api-label">Workspace:</span> <code class="api-code" id="drawerWorkspace">D:\LocalAI\workspace</code></div>
+      <div class="api-pair"><span class="api-label">Workspace:</span> <code class="api-code" id="drawerWorkspace">D:\Nedjem\workspace</code></div>
+      <div class="api-pair"><span class="api-label">MCP servers:</span> <code class="api-code" id="drawerMcp">checking...</code></div>
     </section>
 
     <section class="messages-wrap" id="messagesWrap">
@@ -802,11 +803,11 @@
     const state = {
       chatId: null,
       messages: [],
-      useTools: false,
+      mcpMode: 'auto',
       requireApproval: false,
       sending: false,
       abortController: null,
-      activeWorkspace: 'D:\\LocalAI\\workspace',
+      activeWorkspace: 'D:\\Nedjem\\workspace',
       installDrive: 'D',
       attachments: [],
       updateDismissed: false,
@@ -1126,7 +1127,11 @@
       setBusy(true);
 
       try {
-        if (!state.useTools) {
+        let shouldUseTools = state.mcpMode === 'on';
+        if (state.mcpMode === 'auto') {
+          shouldUseTools = /\b(file|files|folder|dir|directory|workspace|read|write|create|edit|delete|search|list|repo|memory|graph|path)\b|ملف|ملفات|مجلد|فولدر|اقرأ|اكتب|انشئ|أنشئ|عدل|ابحث|اعرض|ذاكرة/i.test(outboundText);
+        }
+        if (!shouldUseTools) {
           await sendStreamingMessage(outboundText);
         } else {
           const thinkingMsg = { role: 'assistant', content: '', thinking: true };
@@ -1239,9 +1244,15 @@
         if (data.activeWorkspace || data.workspace) {
           updateWorkspaceUI(data.activeWorkspace || data.workspace);
         }
+        const servers = data.mcpServers || {};
+        const names = Object.keys(servers);
+        const upCount = names.filter((n) => servers[n]?.connected).length;
+        if (names.length > 0) {
+          $('drawerMcp').textContent = names.map((n) => `${n}: ${servers[n]?.connected ? 'on' : 'off'}`).join(' | ');
+        }
         if (data.ok && data.koboldUp) {
           dot.classList.add('up');
-          txt.textContent = `Ready (${data.toolCount} MCP tools)`;
+          txt.textContent = `Ready · ${upCount}/${names.length || 3} MCP (${data.toolCount} tools)`;
         } else {
           dot.classList.remove('up');
           txt.textContent = 'Engine offline';
@@ -1329,9 +1340,11 @@
     };
 
     $('mcpToggle').onclick = () => {
-      state.useTools = !state.useTools;
-      $('mcpToggleText').textContent = state.useTools ? 'MCP tools: on' : 'MCP tools: off';
-      $('mcpToggle').classList.toggle('active', state.useTools);
+      const order = ['auto', 'on', 'off'];
+      const next = order[(order.indexOf(state.mcpMode) + 1) % order.length];
+      state.mcpMode = next;
+      $('mcpToggleText').textContent = `MCP: ${next}`;
+      $('mcpToggle').classList.toggle('active', next !== 'off');
     };
 
     $('approvalToggle').onclick = () => {
